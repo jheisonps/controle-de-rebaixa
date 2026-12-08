@@ -422,6 +422,7 @@ async function iniciarCamera(prefixo = "") {
     $("#msg").textContent = prefixo + "Aponte para o código de barras (pode estar de cabeça para baixo).";
   } catch (e) { $("#msg").textContent = "Não foi possível abrir a câmera: " + e; }
 }
+$("#busca-status").insertAdjacentHTML("afterend", '<div id="mf-sug" class="form oculto"></div>');
 $("#btn-camera").addEventListener("click", () => iniciarCamera());
 $("#btn-manual").addEventListener("click", async () => {
   await pararCamera(); $("#leitor").innerHTML = ""; codigoAtual = null;
@@ -482,6 +483,7 @@ function limparNovo() {
   $("#form-novo").reset(); mfAtual = null; mostrarMFInfo(null); fotoNova = ""; ultimoBuscado = ""; autoPreenchido = false;
   mostrarFoto($("#n-foto"), $("#btn-foto"), "");
   $("#busca-status").className = "status oculto";
+  const sg = $("#mf-sug"); if (sg) { sg.innerHTML = ""; sg.classList.add("oculto"); }
 }
 
 // ---------- Busca automática: catálogo próprio e depois Cosmos ----------
@@ -531,6 +533,10 @@ async function preencher(codigo) {
   if (achou) { msg("Encontrado (" + fontes.join(" + ") + "). Confira e informe a validade." + extraMF, extraMF ? "aviso" : "ok"); $("#n-validade").focus(); }
   else msg([aviso || "Produto não encontrado no Cosmos.", avisoOff].filter(Boolean).join(" ") + " Digite o nome e tire a foto." + extraMF, "aviso");
   autoPreenchido = achou;
+  if (!mfAtual && itensMF.length) {
+    mostrarForaMF("Este código não casou com nenhum produto da rebaixa (Mercafacil).");
+    if (nome.value) mostrarSugestoes(nome.value, codigo);
+  }
 }
 
 // Bases gratuitas da mesma família (mesma API): alimentos, produtos em geral, higiene/beleza e pet
@@ -602,7 +608,9 @@ function somPremio() {
 function fecharDup() { $("#dup").classList.add("oculto"); codigoAtual = null; }
 function mostrarDup(codigo, ja) {
   $("#form-novo").classList.add("oculto");
-  $("#dup-lista").innerHTML = ja.map((i) => `<div class="dup-item"><span><b>${esc(i.nome)}</b><br>Vence em ${fmt(i.validade)} · ${i.quantidade} un</span><button data-id="${i.id}" type="button">${ico("pencil")}Editar</button></div>`).join("");
+  const mfd = acharMF(codigo);
+  const faixaMF = mfd && !mfd.saiu ? `<div class="status ok">🏷️ <b>ESTÁ NA REBAIXA</b> (Mercafacil) · Sem clube <b>${brlN(mfd.p1)}</b> · Com clube <b>${brlN(mfd.p2)}</b></div>` : "";
+  $("#dup-lista").innerHTML = faixaMF + ja.map((i) => `<div class="dup-item"><span><b>${esc(i.nome)}</b><br>Vence em ${fmt(i.validade)} · ${i.quantidade} un</span><button data-id="${i.id}" type="button">${ico("pencil")}Editar</button></div>`).join("");
   $("#dup-lista").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { fecharDup(); abrirEdicao(b.dataset.id); }));
   $("#dup-novo").onclick = () => { fecharDup(); $("#form-novo").classList.remove("oculto"); $("#n-codigo").value = codigo; ultimoBuscado = codigo; preencher(codigo); };
   $("#dup").classList.remove("oculto"); icones();
@@ -703,25 +711,75 @@ const brlN = (v) => (v == null ? "-" : brl(v));
 // EAN vazio, curto ou igual ao SKU = não é código de barras de verdade
 const suspeito = (m) => { const e = soNum(m.ean); return !e || e.length < 8 || e === soNum(m.sku); };
 const precisaConfirmar = (m) => suspeito(m) && !m.codigoReal;
-function codigosMF(m) {
-  const s = new Set();
-  if (!suspeito(m)) s.add(soNum(m.ean));
-  if (m.codigoReal) s.add(soNum(m.codigoReal));
+// Variantes de um código: ele mesmo, sem o dígito verificador (12 dígitos) e sem o indicador do GTIN-14
+function variantes(cod) {
+  const c = soNum(cod), s = new Set(); if (!c) return s;
+  s.add(c);
+  if (c.length >= 9) s.add(c.slice(0, -1).replace(/^0+/, ""));
+  if (c.length === 14) s.add(c.slice(1).replace(/^0+/, ""));
   return s;
 }
+function codigosMF(m) {
+  const s = new Set();
+  if (!suspeito(m)) variantes(m.ean).forEach((v) => s.add(v));
+  if (m.codigoReal) variantes(m.codigoReal).forEach((v) => s.add(v));
+  return s;
+}
+function casaCodigo(m, cod) {
+  const cs = codigosMF(m);
+  for (const v of variantes(cod)) if (cs.has(v)) return true;
+  return false;
+}
 function acharMF(codigo) {
-  const c = soNum(codigo); if (!c) return null;
-  const l = itensMF.filter((m) => codigosMF(m).has(c));
+  if (!soNum(codigo)) return null;
+  const l = itensMF.filter((m) => casaCodigo(m, codigo));
   return l.find((m) => !m.saiu) || l[0] || null;
 }
-const lancsDe = (m) => itens.filter((i) => i.mfId === m.id || codigosMF(m).has(soNum(i.codigo)));
+const lancsDe = (m) => itens.filter((i) => i.mfId === m.id || casaCodigo(m, i.codigo));
 const mfDeLanc = (i) => (i.mfId && itensMF.find((m) => m.id === i.mfId)) || acharMF(i.codigo);
 
 function mostrarMFInfo(m) {
   const el = $("#mf-info");
   if (!m) { el.className = "status oculto"; return; }
-  el.textContent = m.saiu ? "⚠ Mercafacil: este produto saiu da campanha na última planilha." : "✔ Mercafacil · SKU " + m.sku + " · nome e preços vieram da planilha.";
+  el.innerHTML = m.saiu
+    ? "⚠ <b>Mercafacil:</b> este produto saiu da campanha na última planilha."
+    : `🏷️ <b>ESTÁ NA REBAIXA</b> (Mercafacil)<br>SKU ${esc(m.sku || "-")} · Sem clube <b>${brlN(m.p1)}</b> · Com clube <b>${brlN(m.p2)}</b><br><small>Nome e preços vieram da planilha.</small>`;
   el.className = "status " + (m.saiu ? "aviso" : "ok");
+}
+function mostrarForaMF(t) {
+  const el = $("#mf-info");
+  el.innerHTML = t; el.className = "status aviso";
+}
+// Produto bipado que não casou pelo código: sugere os da rebaixa com nome parecido
+const tokensNome = (t) => norm(t).replace(/[^a-z0-9 ]/g, " ").split(" ").filter((x) => x.length >= 3 && !/^\d+$/.test(x));
+const tokCasa = (a, b) => a === b || (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a)));
+function candidatosMF(nome) {
+  const tn = tokensNome(nome); if (!tn.length) return [];
+  return itensMF.filter((m) => !m.saiu && !m.acabou).map((m) => {
+    const tm = tokensNome(m.nome); if (!tm.length) return null;
+    const n = tm.filter((a) => tn.some((b) => tokCasa(a, b))).length;
+    const pt = n / tm.length;
+    return (n >= 2 || (tm.length === 1 && n === 1)) && pt >= 0.6 ? { m, pt, n, conf: precisaConfirmar(m) } : null;
+  }).filter(Boolean).sort((a, b) => (b.conf - a.conf) || (b.pt - a.pt) || (b.n - a.n)).slice(0, 3);
+}
+function mostrarSugestoes(nome, codigo) {
+  const box = $("#mf-sug"); box.innerHTML = ""; box.classList.add("oculto");
+  const c = candidatosMF(nome); if (!c.length || mfAtual) return;
+  box.innerHTML = '<p class="nota">Pode ser algum destes da rebaixa? Toque em <b>É este</b> para vincular.</p>' + c.map((x, k) =>
+    `<div class="dup-item"><span><b>${esc(x.m.nome)}</b><br><small>SKU ${esc(x.m.sku || "-")} · ${brlN(x.m.p1)} → ${brlN(x.m.p2)}${x.conf ? "" : " · EAN diferente"}</small></span><button data-k="${k}" type="button">${ico("link")}É este</button></div>`).join("");
+  box.classList.remove("oculto"); icones();
+  box.querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
+    const m = c[+b.dataset.k].m, cod = soNum($("#n-codigo").value) ? $("#n-codigo").value.replace(/\D/g, "") : codigo;
+    if (cod && !confirm(`Vincular o código ${cod} a “${m.nome}” da rebaixa?`)) return;
+    try {
+      if (cod) await db.collection("mercafacil").doc(m.id).set({ codigoReal: cod }, { merge: true });
+      mfAtual = m; mostrarMFInfo(m);
+      if (m.nome) $("#n-nome").value = m.nome.toUpperCase();
+      if (m.p1 != null) $("#n-p1").value = precoTexto(m.p1);
+      if (m.p2 != null) $("#n-p2").value = precoTexto(m.p2);
+      box.innerHTML = ""; box.classList.add("oculto"); $("#n-validade").focus();
+    } catch (e) { alert("Erro ao vincular: " + e.message); }
+  }));
 }
 
 // busca: cada palavra pode estar em qualquer parte do nome; números casam com o fim do código (4 últimos dígitos)
@@ -958,28 +1016,61 @@ async function marcarAcabou(m) {
 let mfConf = null, mfPendente = null, leitorMF = null, travaMF = false;
 const dlgMF = $("#dlg-mf");
 function avisoMF(t, c) { const el = $("#mf-aviso"); el.textContent = t || ""; el.className = "status " + (c || "") + (t ? "" : " oculto"); }
+let tokenMF = 0;
 async function pararLeitorMF() {
-  if (leitorMF) { try { await leitorMF.stop(); leitorMF.clear(); } catch (e) {} leitorMF = null; }
+  const l = leitorMF; leitorMF = null;
+  if (l) { try { await l.stop(); } catch (e) {} try { l.clear(); } catch (e) {} }
   $("#mf-leitor").innerHTML = "";
 }
 async function iniciarLeitorMF() {
-  await pararLeitorMF(); travaMF = false; $("#mf-salvar-box").classList.add("oculto"); avisoMF("");
-  $("#mf-leitor").innerHTML = '<div id="qr-mf" style="width:100%"></div>';
+  const meu = ++tokenMF;
+  await pararLeitorMF(); await pararCamera();
+  if (meu !== tokenMF || !dlgMF.open) return;
+  travaMF = false; $("#mf-salvar-box").classList.add("oculto");
+  // espera o diálogo terminar de aparecer para o leitor medir o tamanho certo
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 250)));
+  if (meu !== tokenMF || !dlgMF.open) return;
   const F = Html5QrcodeSupportedFormats;
-  leitorMF = new Html5Qrcode("qr-mf", {
-    formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF],
-    experimentalFeatures: { useBarCodeDetectorIfSupported: true }, verbose: false
-  });
-  try {
-    await leitorMF.start({ facingMode: "environment" }, {
-      fps: 15, aspectRatio: 1.777778,
-      qrbox: qrboxCam
-    }, (cod) => {
-      if (!leitorMF || travaMF) return;
-      travaMF = true; beep();
-      pararLeitorMF().then(() => conferirCodigo(cod));
-    }, () => {});
-  } catch (e) { avisoMF("Não foi possível abrir a câmera: " + e + ". Use “digitar o código”.", "aviso"); leitorMF = null; }
+  const aoLer = (cod) => {
+    if (!leitorMF || travaMF) return;
+    travaMF = true; beep();
+    pararLeitorMF().then(() => conferirCodigo(cod));
+  };
+  const tentativas = [
+    [{ facingMode: "environment" }, { fps: 15, aspectRatio: 1.777778, qrbox: qrboxCam }],
+    [{ facingMode: "environment" }, { fps: 10, qrbox: qrboxCam }],
+    [null, { fps: 10, qrbox: qrboxCam }]
+  ];
+  let ultimoErro = null;
+  for (const [cam, cfg] of tentativas) {
+    if (meu !== tokenMF || !dlgMF.open) return;
+    $("#mf-leitor").innerHTML = '<div id="qr-mf" style="width:100%"></div>';
+    const inst = new Html5Qrcode("qr-mf", {
+      formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF],
+      experimentalFeatures: { useBarCodeDetectorIfSupported: true }, verbose: false
+    });
+    try {
+      let alvo = cam;
+      if (!alvo) {
+        const cams = await Html5Qrcode.getCameras();
+        if (!cams || !cams.length) throw new Error("Nenhuma câmera encontrada.");
+        const tras = cams.find((c) => /back|traseira|rear|environment/i.test(c.label || ""));
+        alvo = (tras || cams[cams.length - 1]).id;
+      }
+      leitorMF = inst;
+      await inst.start(alvo, cfg, aoLer, () => {});
+      if (meu !== tokenMF || !dlgMF.open) { await pararLeitorMF(); return; }
+      return;
+    } catch (e) {
+      ultimoErro = e;
+      if (leitorMF === inst) leitorMF = null;
+      try { await inst.stop(); } catch (x) {}
+      try { inst.clear(); } catch (x) {}
+      $("#mf-leitor").innerHTML = "";
+      await sleep(400);
+    }
+  }
+  if (meu === tokenMF) avisoMF("Não foi possível abrir a câmera (" + ((ultimoErro && (ultimoErro.name || ultimoErro.message)) || ultimoErro) + "). Confira a permissão da câmera ou use “digitar o código”.", "aviso");
 }
 function abrirConferencia(id) {
   const m = itensMF.find((x) => x.id === id); if (!m) return;
@@ -1007,7 +1098,7 @@ function abrirConferencia(id) {
 function conferirCodigo(cod) {
   const m = mfConf, limpo = String(cod).replace(/\D/g, ""), c = soNum(limpo);
   if (!m || !c) return;
-  if (codigosMF(m).has(c)) { dlgMF.close(); abrirLancamentoMF(m, limpo); return; }
+  if (casaCodigo(m, limpo)) { dlgMF.close(); abrirLancamentoMF(m, limpo); return; }
   const outro = acharMF(limpo);
   if (outro && outro.id !== m.id) { avisoMF(`❌ Código diferente. O código ${limpo} é do produto “${outro.nome}”, não deste.`, "aviso"); return; }
   if (precisaConfirmar(m)) {
@@ -1017,7 +1108,7 @@ function conferirCodigo(cod) {
   }
   avisoMF(`❌ Código diferente (${limpo}). Este não é o código de barras de “${m.nome}” no Mercafacil, ou o produto não está na lista.`, "aviso");
 }
-$("#mf-bipar").addEventListener("click", iniciarLeitorMF);
+$("#mf-bipar").addEventListener("click", () => { avisoMF(""); iniciarLeitorMF(); });
 $("#mf-digitar").addEventListener("click", () => { pararLeitorMF(); $("#mf-manual").classList.remove("oculto"); $("#mf-cod").focus(); });
 $("#mf-conferir").addEventListener("click", () => conferirCodigo($("#mf-cod").value));
 $("#mf-cod").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); conferirCodigo($("#mf-cod").value); } });
@@ -1045,7 +1136,7 @@ $("#mf-sec").addEventListener("change", async (e) => {
   const v = e.target.value; mfConf.secaoManual = v; renderMF();
   try { await db.collection("mercafacil").doc(mfConf.id).set({ secaoManual: v }, { merge: true }); } catch (err) {}
 });
-dlgMF.addEventListener("close", pararLeitorMF);
+dlgMF.addEventListener("close", () => { tokenMF++; pararLeitorMF(); });
 
 // código conferido: abre o formulário já preenchido (falta só validade e quantidade)
 function abrirLancamentoMF(m, cod) {
