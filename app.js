@@ -398,7 +398,7 @@ async function excluirMFVarios(ids) {
 
 // ---------- Câmera / lançar ----------
 // faixa de leitura horizontal; a altura respeita a parte visível da câmera (mesmo limite do CSS)
-const qrboxCam = (w, h) => ({ width: Math.floor(w * 0.9), height: Math.max(60, Math.floor(Math.min(h * 0.55, Math.min(window.innerHeight * 0.38, 300) * 0.8))) });
+const qrboxCam = (w, h) => ({ width: Math.max(50, Math.floor(w * 0.9)), height: Math.max(60, Math.floor(Math.min(h * 0.55, Math.min(window.innerHeight * 0.38, 300) * 0.8))) });
 let leitor = null, codigoAtual = null;
 async function pararCamera() {
   if (leitor) { try { await leitor.stop(); leitor.clear(); } catch (e) {} leitor = null; }
@@ -1044,6 +1044,8 @@ async function iniciarLeitorMF() {
   let ultimoErro = null;
   for (const [cam, cfg] of tentativas) {
     if (meu !== tokenMF || !dlgMF.open) return;
+    // dentro do diálogo o contêiner encolhia para 0px de largura (e a câmera não aparecia): força largura total
+    $("#mf-leitor").style.width = "100%";
     $("#mf-leitor").innerHTML = '<div id="qr-mf" style="width:100%"></div>';
     const inst = new Html5Qrcode("qr-mf", {
       formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF],
